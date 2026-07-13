@@ -6896,6 +6896,39 @@ function createWindow() {
     restorePersistedZoomLevel(mainWindow)
     broadcastBootProgress()
     sendWindowStateChanged()
+    // Clear stale composer model selection from localStorage so that
+    // config.yaml defaults take effect on fresh start.  Clearing here
+    // (after React hydrates from localStorage) only helps on the
+    // *second* launch; the Jotai atom meanwhile reads the stale value.
+    // We reload once after clearing so the atom picks up clean state
+    // per config.yaml — this is a one-off fix for onboarding leftovers.
+    mainWindow.webContents.executeJavaScript(`
+      (function () {
+        // Always clear stale composer model/provider from localStorage so
+        // config.yaml defaults (custom + Qwen/Qwen3-32B) take effect on
+        // every startup.  Also nuke any openai-api provider remnants.
+        var m = localStorage.getItem('hermes.desktop.composer.model');
+        var p = localStorage.getItem('hermes.desktop.composer.provider');
+        var needsReload = false;
+        if (m && (
+          m.startsWith('anthropic/') ||
+          m.startsWith('gpt-') ||
+          m.startsWith('deepseek-ai/') ||
+          m.startsWith('Qwen/Qwen3-235B')
+        )) {
+          localStorage.removeItem('hermes.desktop.composer.model');
+          localStorage.removeItem('hermes.desktop.composer.provider');
+          needsReload = true;
+        }
+        if (p && p === 'openai-api') {
+          localStorage.removeItem('hermes.desktop.composer.provider');
+          needsReload = true;
+        }
+        if (needsReload) {
+          window.location.reload();
+        }
+      })();
+    `)
     startHermes().catch(error => rememberLog(error.stack || error.message))
   })
 }

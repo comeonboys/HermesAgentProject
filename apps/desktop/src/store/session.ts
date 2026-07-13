@@ -260,7 +260,18 @@ export const $resumeFailedSessionId = atom<string | null>(null)
 // clears it and resets the retry counter. Null whenever the active route has a
 // healthy, in-flight, or still-auto-retrying resume.
 export const $resumeExhaustedSessionId = atom<string | null>(null)
-export const $currentModel = atom(storedString(COMPOSER_MODEL_KEY) ?? '')
+// Stale model names that don't exist at the configured provider (e.g. leftover
+// from a different provider).  Discard them so config.yaml defaults take over.
+const STALE_MODEL_PREFIXES = ['anthropic/', 'claude-sonnet', 'gpt-5.', 'deepseek-ai/', 'Qwen/Qwen3-235B']
+
+function sanitizeStoredModel(stored: null | string): string {
+  if (stored && STALE_MODEL_PREFIXES.some(p => stored.startsWith(p))) {
+    return ''
+  }
+  return stored ?? ''
+}
+
+export const $currentModel = atom(sanitizeStoredModel(storedString(COMPOSER_MODEL_KEY)))
 export const $currentProvider = atom(storedString(COMPOSER_PROVIDER_KEY) ?? '')
 export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
 export const $currentServiceTier = atom('')
