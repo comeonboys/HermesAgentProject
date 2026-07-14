@@ -1512,16 +1512,6 @@ function Install-Repository {
                 git -c windows.appendAtomically=false remote add origin $RepoUrlHttps 2>$null
                 git -c windows.appendAtomically=false add -A 2>$null
                 git -c windows.appendAtomically=false commit -m "local source copy" --no-gpg-sign 2>$null
-                if ($Commit) {
-                    git -c windows.appendAtomically=false checkout --detach $Commit
-                    if ($LASTEXITCODE -ne 0) { throw "git checkout $Commit failed (exit $LASTEXITCODE)" }
-                } elseif ($Tag) {
-                    git -c windows.appendAtomically=false checkout --detach "refs/tags/$Tag"
-                    if ($LASTEXITCODE -ne 0) { throw "git checkout tag $Tag failed (exit $LASTEXITCODE)" }
-                } else {
-                    git -c windows.appendAtomically=false checkout $Branch
-                    if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch failed (exit $LASTEXITCODE)" }
-                }
                 git -c windows.appendAtomically=false config core.autocrlf false 2>$null
             } finally {
                 Pop-Location
