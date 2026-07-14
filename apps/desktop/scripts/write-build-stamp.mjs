@@ -46,32 +46,26 @@ function tryExec(cmd, opts) {
 }
 
 function fromCI() {
-  const sha = process.env.GITHUB_SHA
+  const sha = (process.env.GITHUB_SHA || "").trim()
   if (!sha) return null
-  const branch = process.env.GITHUB_REF_NAME || process.env.GITHUB_HEAD_REF || null
+  const branch = (process.env.GITHUB_REF_NAME || process.env.GITHUB_HEAD_REF || "").trim() || null
   return {
     commit: sha,
     branch: branch,
-    dirty: false, // CI builds from a checkout-of-ref by definition
+    dirty: false,
     source: "ci"
   }
 }
 
 function fromLocalGit() {
-  const sha = tryExec("git rev-parse HEAD", { cwd: REPO_ROOT })
+  const sha = (tryExec("git rev-parse HEAD", { cwd: REPO_ROOT }) || "").trim()
   if (!sha) return null
-  const branch = tryExec("git rev-parse --abbrev-ref HEAD", { cwd: REPO_ROOT })
-  // `git status --porcelain -uno` is empty iff tracked files match HEAD.
-  // We exclude untracked files (-uno) intentionally: a developer who's
-  // checked out an installer scratch dir alongside the repo shouldn't
-  // poison every local build with a [DIRTY] stamp.  We DO care about
-  // tracked-but-modified files because those mean the .exe content
-  // differs from the commit being pinned.
+  const branch = (tryExec("git rev-parse --abbrev-ref HEAD", { cwd: REPO_ROOT }) || "").trim()
   const status = tryExec("git status --porcelain -uno", { cwd: REPO_ROOT })
   const dirty = status !== null && status.length > 0
   return {
     commit: sha,
-    branch: branch === "HEAD" ? null : branch, // detached HEAD -> null
+    branch: branch === "HEAD" ? null : branch,
     dirty: dirty,
     source: "local"
   }
