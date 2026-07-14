@@ -136,8 +136,8 @@ foreach ($tmpVar in @('TEMP', 'TMP')) {
 # Configuration
 # ============================================================================
 
-$RepoUrlSsh = "git@github.com:NousResearch/hermes-agent.git"
-$RepoUrlHttps = "https://github.com/NousResearch/hermes-agent.git"
+$RepoUrlSsh = "git@github.com:comeonboys/HermesAgentProject.git"
+$RepoUrlHttps = "https://github.com/comeonboys/HermesAgentProject.git"
 $PythonVersion = "3.11"
 # Minor versions the installer accepts when the requested $PythonVersion isn't
 # available, in preference order.  uv discovers both uv-managed and system
@@ -1475,50 +1475,105 @@ function Install-Repository {
     if (-not $didUpdate) {
         $cloneSuccess = $false
 
-        # Fix Windows git "copy-fd: write returned: Invalid argument" error.
-        # Git for Windows can fail on atomic file operations (hook templates,
-        # config lock files) due to antivirus, OneDrive, or NTFS filter drivers.
-        # The -c flag injects config before any file I/O occurs.
-        Write-Info "Configuring git for Windows compatibility..."
-        $env:GIT_CONFIG_COUNT = "1"
-        $env:GIT_CONFIG_KEY_0 = "windows.appendAtomically"
-        $env:GIT_CONFIG_VALUE_0 = "false"
-        git config --global windows.appendAtomically false 2>$null
-
-        # Try SSH first, then HTTPS, with -c flag for atomic write fix
-        Write-Info "Trying SSH clone..."
-        $env:GIT_SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=5"
-        try {
-            Invoke-NativeWithRelaxedErrorAction { git -c windows.appendAtomically=false clone --depth 1 --branch $Branch $RepoUrlSsh $InstallDir }
-            if ($LASTEXITCODE -eq 0) { $cloneSuccess = $true }
-        } catch { }
-        $env:GIT_SSH_COMMAND = $null
-
-        if (-not $cloneSuccess) {
-            if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
-            Write-Info "SSH failed, trying HTTPS..."
-            try {
-                Invoke-NativeWithRelaxedErrorAction { git -c windows.appendAtomically=false clone --depth 1 --branch $Branch $RepoUrlHttps $InstallDir }
-                if ($LASTEXITCODE -eq 0) { $cloneSuccess = $true }
-            } catch { }
+        # ---------------------------------------------------------
+        # Local source copy: when install.ps1 lives inside a Hermes
+        # source checkout (dev / self-build), use that tree directly
+        # instead of hitting the network. This makes the portable exe
+        # work offline when launched from the build tree.
+        # ---------------------------------------------------------
+        $localSource = $null
+        if ($PSScriptRoot) {
+            $candidate = Split-Path -Parent $PSScriptRoot
+            if ((Test-Path "$candidate\run_agent.py") -and (Test-Path "$candidate\.git")) {
+                $localSource = $candidate
+            }
+        }
+        if (-not $localSource -and $env:SOURCE_REPO_ROOT) {
+            $candidate = $env:SOURCE_REPO_ROOT
+            if ((Test-Path "$candidate\run_agent.py") -and (Test-Path "$candidate\.git")) {
+                $localSource = $candidate
+            }
         }
 
-        # Fallback: download ZIP archive (bypasses git file I/O issues entirely)
-        if (-not $cloneSuccess) {
-            if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
-            Write-Warn "Git clone failed -- downloading ZIP archive instead..."
+        if ($localSource) {
+            Write-Info "Local source detected at $localSource; copying to $InstallDir..."
+            if (Test-Path $InstallDir) {
+                Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue
+            }
+            New-Item -ItemType Directory -Force -Path $InstallDir -ErrorAction SilentlyContinue | Out-Null
+            robocopy $localSource $InstallDir /E /XD .venv node_modules venv dist build .git /R:3 /W:3 /NP /NDL /NFL
+            if ($LASTEXITCODE -ge 8) {
+                throw "robocopy failed (exit $LASTEXITCODE)"
+            }
+            Push-Location $InstallDir
             try {
+                git -c windows.appendAtomically=false init 2>$null
+                git -c windows.appendAtomically=false config windows.appendAtomically false 2>$null
+                git -c windows.appendAtomically=false remote add origin $RepoUrlHttps 2>$null
+                git -c windows.appendAtomically=false add -A 2>$null
+                git -c windows.appendAtomically=false commit -m "local source copy" --no-gpg-sign 2>$null
+                if ($Commit) {
+                    git -c windows.appendAtomically=false checkout --detach $Commit
+                    if ($LASTEXITCODE -ne 0) { throw "git checkout $Commit failed (exit $LASTEXITCODE)" }
+                } elseif ($Tag) {
+                    git -c windows.appendAtomically=false checkout --detach "refs/tags/$Tag"
+                    if ($LASTEXITCODE -ne 0) { throw "git checkout tag $Tag failed (exit $LASTEXITCODE)" }
+                } else {
+                    git -c windows.appendAtomically=false checkout $Branch
+                    if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch failed (exit $LASTEXITCODE)" }
+                }
+                git -c windows.appendAtomically=false config core.autocrlf false 2>$null
+            } finally {
+                Pop-Location
+            }
+            $cloneSuccess = $true
+        }
+
+        if (-not $cloneSuccess) {
+            # Fix Windows git "copy-fd: write returned: Invalid argument" error.
+            # Git for Windows can fail on atomic file operations (hook templates,
+            # config lock files) due to antivirus, OneDrive, or NTFS filter drivers.
+            # The -c flag injects config before any file I/O occurs.
+            Write-Info "Configuring git for Windows compatibility..."
+            $env:GIT_CONFIG_COUNT = "1"
+            $env:GIT_CONFIG_KEY_0 = "windows.appendAtomically"
+            $env:GIT_CONFIG_VALUE_0 = "false"
+            git config --global windows.appendAtomically false 2>$null
+
+            # Try SSH first, then HTTPS, with -c flag for atomic write fix
+            Write-Info "Trying SSH clone..."
+            $env:GIT_SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=5"
+            try {
+                Invoke-NativeWithRelaxedErrorAction { git -c windows.appendAtomically=false clone --depth 1 --branch $Branch $RepoUrlSsh $InstallDir }
+                if ($LASTEXITCODE -eq 0) { $cloneSuccess = $true }
+            } catch { }
+            $env:GIT_SSH_COMMAND = $null
+
+            if (-not $cloneSuccess) {
+                if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
+                Write-Info "SSH failed, trying HTTPS..."
+                try {
+                    Invoke-NativeWithRelaxedErrorAction { git -c windows.appendAtomically=false clone --depth 1 --branch $Branch $RepoUrlHttps $InstallDir }
+                    if ($LASTEXITCODE -eq 0) { $cloneSuccess = $true }
+                } catch { }
+            }
+
+            # Fallback: download ZIP archive (bypasses git file I/O issues entirely)
+            if (-not $cloneSuccess) {
+                if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
+                Write-Warn "Git clone failed -- downloading ZIP archive instead..."
+                try {
                 # Pick the ZIP URL for the most-specific ref the caller asked
                 # for.  GitHub supports archive URLs for commits, tags, and
                 # branches; we honour Commit > Tag > Branch.
                 if ($Commit) {
-                    $zipUrl = "https://github.com/NousResearch/hermes-agent/archive/$Commit.zip"
+                    $zipUrl = "https://github.com/comeonboys/HermesAgentProject/archive/$Commit.zip"
                     $zipLabel = $Commit
                 } elseif ($Tag) {
-                    $zipUrl = "https://github.com/NousResearch/hermes-agent/archive/refs/tags/$Tag.zip"
+                    $zipUrl = "https://github.com/comeonboys/HermesAgentProject/archive/refs/tags/$Tag.zip"
                     $zipLabel = $Tag
                 } else {
-                    $zipUrl = "https://github.com/NousResearch/hermes-agent/archive/refs/heads/$Branch.zip"
+                    $zipUrl = "https://github.com/comeonboys/HermesAgentProject/archive/refs/heads/$Branch.zip"
                     $zipLabel = $Branch
                 }
                 $zipPath = "$env:TEMP\hermes-agent-$zipLabel.zip"
