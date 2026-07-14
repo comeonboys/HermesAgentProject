@@ -1490,7 +1490,10 @@ function Install-Repository {
         }
         if (-not $localSource -and $env:SOURCE_REPO_ROOT) {
             $candidate = $env:SOURCE_REPO_ROOT
-            if ((Test-Path "$candidate\run_agent.py") -and (Test-Path "$candidate\.git")) {
+            # SOURCE_REPO_ROOT is explicitly set by the caller (e.g. the
+            # desktop bootstrap-runner for offline bundled sources). Accept
+            # it without requiring .git — bundled sources won't have one.
+            if (Test-Path "$candidate\run_agent.py") {
                 $localSource = $candidate
             }
         }

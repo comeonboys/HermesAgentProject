@@ -84,6 +84,38 @@ function resolveLocalInstallScript(sourceRepoRoot) {
   }
 }
 
+// Resolve install.ps1 that is bundled inside the packaged app's resources
+// directory (shipped via electron-builder extraResources).
+function resolveBundledInstallScript() {
+  if (!process.resourcesPath) return null
+  const candidate = path.join(process.resourcesPath, installScriptName())
+
+  try {
+    fs.accessSync(candidate, fs.constants.R_OK)
+
+    return candidate
+  } catch {
+    return null
+  }
+}
+
+// Resolve the Hermes Agent source tree bundled inside the packaged app's
+// resources directory (shipped via electron-builder extraResources as
+// hermes-source/). This is the offline fallback — no git clone needed.
+function resolveBundledSource() {
+  if (!process.resourcesPath) return null
+  const candidate = path.join(process.resourcesPath, 'hermes-source')
+  const runAgent = path.join(candidate, 'run_agent.py')
+
+  try {
+    fs.accessSync(runAgent, fs.constants.R_OK)
+
+    return candidate
+  } catch {
+    return null
+  }
+}
+
 function bootstrapCacheDir(hermesHome) {
   return path.join(hermesHome, 'bootstrap-cache')
 }
@@ -215,6 +247,26 @@ async function resolveInstallScript({
     return { path: localScript, source: 'local', kind: installScriptKind() }
   }
 
+  // 1.5 Bundled resources: the packaged .exe ships install.ps1 and the
+  //     full hermes source tree inside resources/ so the portable build
+  //     can bootstrap entirely offline — no git, no GitHub.
+  const bundledScript = resolveBundledInstallScript()
+  const bundledSource = resolveBundledSource()
+
+  if (bundledScript && bundledSource) {
+    emit({
+      type: 'log',
+      line: `[bootstrap] using bundled ${installScriptName()}; source at ${bundledSource}`
+    })
+
+    return {
+      path: bundledScript,
+      source: 'bundled',
+      kind: installScriptKind(),
+      bundledSource
+    }
+  }
+
   // 2. Packaged path: download from GitHub at the pinned commit (1B's stamp).
   if (!installStamp || !installStamp.commit || !STAMP_COMMIT_RE.test(installStamp.commit)) {
     throw new Error(
@@ -332,7 +384,11 @@ function resolveWindowsPowerShell() {
   return 'powershell.exe'
 }
 
-function spawnPowerShell(scriptPath, args, { emit, stageName, abortSignal, hermesHome }: any = {}) {
+function spawnPowerShell(
+  scriptPath,
+  args,
+  { emit, stageName, abortSignal, hermesHome, sourceRepoRoot }: any = {}
+) {
   return new Promise<any>((resolve, reject) => {
     const ps = process.platform === 'win32' ? resolveWindowsPowerShell() : 'pwsh'
     const fullArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, ...args]
@@ -346,7 +402,10 @@ function spawnPowerShell(scriptPath, args, { emit, stageName, abortSignal, herme
           ...process.env,
           // Pass HERMES_HOME through so install.ps1 respects the caller's
           // choice rather than re-computing the default.
-          HERMES_HOME: hermesHome || process.env.HERMES_HOME || ''
+          HERMES_HOME: hermesHome || process.env.HERMES_HOME || '',
+          // Pass SOURCE_REPO_ROOT so install.ps1 can detect bundled/offline
+          // source and copy it instead of cloning from GitHub.
+          ...(sourceRepoRoot ? { SOURCE_REPO_ROOT: sourceRepoRoot } : {})
         }
       })
     )
@@ -434,13 +493,18 @@ function spawnPowerShell(scriptPath, args, { emit, stageName, abortSignal, herme
   })
 }
 
-function spawnBash(scriptPath, args, { emit, stageName, abortSignal, hermesHome }: any = {}) {
+function spawnBash(
+  scriptPath,
+  args,
+  { emit, stageName, abortSignal, hermesHome, sourceRepoRoot }: any = {}
+) {
   return new Promise<any>((resolve, reject) => {
     const child = spawn('bash', [scriptPath, ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
-        HERMES_HOME: hermesHome || process.env.HERMES_HOME || ''
+        HERMES_HOME: hermesHome || process.env.HERMES_HOME || '',
+        ...(sourceRepoRoot ? { SOURCE_REPO_ROOT: sourceRepoRoot } : {})
       }
     })
 
@@ -560,7 +624,15 @@ function buildPosixPinArgs({ installStamp, activeRoot, hermesHome }) {
   return args
 }
 
-async function fetchManifest({ scriptPath, installerKind, emit, hermesHome, activeRoot, installStamp }) {
+async function fetchManifest({
+  scriptPath,
+  installerKind,
+  emit,
+  hermesHome,
+  activeRoot,
+  installStamp,
+  sourceRepoRoot
+}) {
   const isPosix = installerKind === 'posix'
 
   const args = isPosix
@@ -570,7 +642,8 @@ async function fetchManifest({ scriptPath, installerKind, emit, hermesHome, acti
   const result = await (isPosix ? spawnBash : spawnPowerShell)(scriptPath, args, {
     emit,
     stageName: '__manifest__',
-    hermesHome
+    hermesHome,
+    sourceRepoRoot
   })
 
   if (result.code !== 0) {
@@ -622,7 +695,17 @@ function parseStageResult(stdout) {
   return null
 }
 
-async function runStage({ scriptPath, installerKind, stage, emit, hermesHome, activeRoot, abortSignal, installStamp }) {
+async function runStage({
+  scriptPath,
+  installerKind,
+  stage,
+  emit,
+  hermesHome,
+  activeRoot,
+  abortSignal,
+  installStamp,
+  sourceRepoRoot
+}) {
   const startedAt = Date.now()
   emit({ type: 'stage', name: stage.name, state: 'running' })
 
@@ -642,7 +725,8 @@ async function runStage({ scriptPath, installerKind, stage, emit, hermesHome, ac
     emit,
     stageName: stage.name,
     abortSignal,
-    hermesHome
+    hermesHome,
+    sourceRepoRoot
   })
 
   const durationMs = Date.now() - startedAt
@@ -778,6 +862,11 @@ async function runBootstrap(opts) {
     const scriptInfo = await resolveInstallScript({ installStamp, sourceRepoRoot, hermesHome, emit })
     const installerKind = scriptInfo.kind || 'powershell'
 
+    // When running from bundled resources (offline portable exe), use the
+    // bundled source tree as SOURCE_REPO_ROOT so install.ps1 copies it
+    // instead of cloning from GitHub.
+    const effectiveSourceRoot = (scriptInfo as any).bundledSource || sourceRepoRoot
+
     // 2. Fetch manifest
     const manifest = await fetchManifest({
       scriptPath: scriptInfo.path,
@@ -785,7 +874,8 @@ async function runBootstrap(opts) {
       emit,
       hermesHome,
       activeRoot,
-      installStamp
+      installStamp,
+      sourceRepoRoot: effectiveSourceRoot
     })
 
     emit({
@@ -813,7 +903,8 @@ async function runBootstrap(opts) {
         hermesHome,
         activeRoot,
         abortSignal,
-        installStamp
+        installStamp,
+        sourceRepoRoot: effectiveSourceRoot
       })
 
       if (ev.state === 'failed') {
